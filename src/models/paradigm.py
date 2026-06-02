@@ -231,7 +231,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             "Execution Mode": {
                 "type": "choice",
                 "default": "Auto",
-                "choices": ["Auto", "Manual", "Kinematic"],
+                "choices": [ "Manual", "Auto","Kinematic"],
                 "label": "Execution Mode",
             },
             "Screen Width (px)": {
