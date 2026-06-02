@@ -230,7 +230,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             },
             "Execution Mode": {
                 "type": "choice",
-                "default": "Auto",
+                "default": "Manual",
                 "choices": [ "Manual", "Auto","Kinematic"],
                 "label": "Execution Mode",
             },
