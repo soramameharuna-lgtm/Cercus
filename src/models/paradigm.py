@@ -145,11 +145,11 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             "target_ttc_ms": None,
         },
         # l/vが可変になるため、ラベルから特定の角度(°)表記を外しTTCのみにしています
-        "Looming + Wind (TTC -373ms)": {
+        "Looming + Wind (TTC -2000ms)": {
             "type": "looming_wind",
             "target_ttc_ms": -2000,
         },
-        "Looming + Wind (TTC -308ms)": {
+        "Looming + Wind (TTC -500ms)": {
             "type": "looming_wind",
             "target_ttc_ms": -500,
         },
