@@ -153,26 +153,12 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             "type": "looming_wind",
             "target_ttc_ms": -500,
         },
-        "Looming + Wind (TTC -261ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": -261,
-        },
-        "Looming + Wind (TTC -225ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": -225,
-        },
-        "Looming + Wind (TTC -119ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": -119,
-        },
+
         "Looming + Wind (TTC 0ms)": {
             "type": "looming_wind",
             "target_ttc_ms": 0,
         },
-        "Looming + Wind (TTC +200ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": 200,
-        },
+
     }
 
     def __init__(self, debug_mode: bool = False, config: dict = None):
