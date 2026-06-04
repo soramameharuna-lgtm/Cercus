@@ -136,29 +136,13 @@ class BaseParadigm(ABC):
 
 class SingleMonitorMultimodalParadigm(BaseParadigm):
     EXPERIMENT_PATTERNS = {
-        "Baseline Visual": {
-            "type": "baseline_visual",
-            "target_ttc_ms": None,
-        },
-        "Baseline Wind": {
-            "type": "baseline_wind",
-            "target_ttc_ms": None,
-        },
-        # l/vが可変になるため、ラベルから特定の角度(°)表記を外しTTCのみにしています
-        "Looming + Wind (TTC -2000ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": -2000,
-        },
-        "Looming + Wind (TTC -500ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": -500,
-        },
-
-        "Looming + Wind (TTC 0ms)": {
-            "type": "looming_wind",
-            "target_ttc_ms": 0,
-        },
-
+        "session1": [
+            {"name": "Baseline Visual",              "type": "baseline_visual", "target_ttc_ms": None},
+            {"name": "Baseline Wind",                "type": "baseline_wind",   "target_ttc_ms": None},
+            {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind",    "target_ttc_ms": -1500},
+            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500},
+            {"name": "Looming + Wind (TTC 0ms)",     "type": "looming_wind",    "target_ttc_ms": 0},
+        ],
     }
 
     def __init__(self, debug_mode: bool = False, config: dict = None):
@@ -281,10 +265,12 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
         return [bg, stim, *sync]
 
     def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
-        p = self.EXPERIMENT_PATTERNS[pattern_key]
-        num_trials = int(self.config.get("Number of Trials", self._schema_default("Number of Trials")))
+        stimuli = self.EXPERIMENT_PATTERNS[pattern_key]
+        num_blocks = int(self.config.get("Number of Trials", self._schema_default("Number of Trials")))
         trials = []
-        for _ in range(num_trials):
+        for _ in range(num_blocks):
+            block = []
+            for p in stimuli:
                 d = {
                     "type": p["type"],
                     "target_ttc_ms": p["target_ttc_ms"],
@@ -296,7 +282,9 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
                     d["wind_dir"], d["screen_side"] = "none", "center"
                 else:
                     d["wind_dir"], d["screen_side"] = "center", "center"
-                trials.append(d)
+                block.append(d)
+            random.shuffle(block)
+            trials.extend(block)
         return trials
 
     def prepare_trial(self, trial_context: dict) -> str:
