@@ -381,7 +381,6 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             elif elapsed_time >= t_col:
                 theta = final_deg
                 phase = "Collision_TTC0"
-                stim_active = 1
             else:
                 delta = max(t_col - elapsed_time, 0.001)
                 theta = math.degrees(2 * math.atan(lv_s / delta))
