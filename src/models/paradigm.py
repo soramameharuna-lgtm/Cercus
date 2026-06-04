@@ -272,6 +272,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             block = []
             for p in stimuli:
                 d = {
+                    "stimulus_name": p["name"],
                     "type": p["type"],
                     "target_ttc_ms": p["target_ttc_ms"],
                     "lv_ratio_ms": self.lv_ratio_ms,
@@ -358,6 +359,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
         self._frame_counter += 1
         
         t_type = trial_context["type"]
+        stim_label = trial_context.get("stimulus_name", "")
         init_deg = trial_context.get("initial_angle_deg", self.init_deg)
         final_deg = trial_context.get("final_angle_deg", self.max_deg)
 
@@ -403,6 +405,9 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             else ("red" if phase == "PostLooming_End"
             else ("orange" if phase == "Baseline" else "cyan")))
         )
+
+        if stim_label:
+            phase = f"{phase} | {stim_label}"
         radius_ratio = self._deg_to_pix(theta) / self.per_screen_w_px
         tel = {
             "phase": phase,
