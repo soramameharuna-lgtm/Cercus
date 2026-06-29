@@ -277,6 +277,8 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
                 }
                 if p["type"] == "baseline_visual":
                     d["wind_dir"], d["screen_side"] = "none", "center"
+                elif p["type"] == "baseline_wind":
+                    d["wind_dir"], d["screen_side"] = "left", "center"
                 else:
                     d["wind_dir"], d["screen_side"] = "center", "center"
                 block.append(d)
@@ -305,8 +307,8 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             return f"<{dir_char},{delay_ms}>"
             
         elif trial_context["type"] == "baseline_wind":
-            self._baseline_delay = random.uniform(0.1, 1.2)
-            self._baseline_post = random.uniform(1.0, 2.0)
+            self._baseline_delay = 0
+            self._baseline_post = 0.5
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir != "none":
                 dir_char = "R" if wind_dir == "right" else "L"
