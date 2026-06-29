@@ -130,10 +130,6 @@ class BaseParadigm(ABC):
     def get_idle_frame(self, hw_telemetry: dict) -> Tuple[List[dict], dict]:
         pass
 
-# ---------------------------------------------------------------------------
-# Looming + Airflow(Visual + Window only, configurable)
-# ---------------------------------------------------------------------------
-
 class SingleMonitorMultimodalParadigm(BaseParadigm):
     EXPERIMENT_PATTERNS = {
         "session1": [
@@ -423,7 +419,6 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             },
         }
         return is_done, cmds, tel
-
 # ---------------------------------------------------------------------------
 # Looming Paradigm (Multi-modal: Visual + Wind)
 # ---------------------------------------------------------------------------
@@ -434,7 +429,7 @@ class LoomingParadigm(BaseParadigm):
         "Baseline Visual": {
             "type": "baseline_visual",
             "target_ttc_ms": None,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Baseline Wind": {
             "type": "baseline_wind",
@@ -444,37 +439,37 @@ class LoomingParadigm(BaseParadigm):
         "Looming + Wind (TTC -373ms / 30°)": {
             "type": "looming_wind",
             "target_ttc_ms": -373,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC -308ms / 36°)": {
             "type": "looming_wind",
             "target_ttc_ms": -308,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC -261ms / 42°)": {
             "type": "looming_wind",
             "target_ttc_ms": -261,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC -225ms / 48°)": {
             "type": "looming_wind",
             "target_ttc_ms": -225,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC -119ms / 80°)": {
             "type": "looming_wind",
             "target_ttc_ms": -119,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC 0ms / 180°)": {
             "type": "looming_wind",
             "target_ttc_ms": 0,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
         "Looming + Wind (TTC +200ms)": {
             "type": "looming_wind",
             "target_ttc_ms": 200,
-            "lv_ratio_ms": 100,
+            "lv_ratio_ms": 120,
         },
     }
 
@@ -522,8 +517,8 @@ class LoomingParadigm(BaseParadigm):
         return {
             "Execution Mode": {
                 "type": "choice",
-                "default": "Auto",
-                "choices": ["Auto", "Manual", "Kinematic"],
+                "default": "Kinematic",
+                "choices": ["Kinematic", "Auto", "Manual"],
                 "label": "Execution Mode",
             },
             "Bezel Width (px)": {
@@ -631,6 +626,8 @@ class LoomingParadigm(BaseParadigm):
         return trials
 
     def prepare_trial(self, trial_context: dict) -> str:
+        # 强制静默期：刺激结束后继续录制，确保数据窗口完整
+        self._post_delay = random.uniform(1.5, 2.5)
         if trial_context["type"] == "looming_wind":
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir == "none":
@@ -644,8 +641,15 @@ class LoomingParadigm(BaseParadigm):
             dir_char = "R" if wind_dir == "right" else "L"
             return f"<{dir_char},{delay_ms}>"
         elif trial_context["type"] == "baseline_wind":
-            self._baseline_delay = random.uniform(0.1, 1.2)
+            # 使用默认 looming 参数 (100ms, 2°) 计算等效静默期
+            lv_s = 100 / 1000.0
+            init_rad = math.radians(2.0 / 2)
+            t_col_s = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
+
+            # baseline_delay 严格对齐 looming 的前导时间 (约 5.72秒)
+            self._baseline_delay = t_col_s
             self._baseline_post = random.uniform(1.0, 2.0)
+
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir != "none":
                 dir_char = "R" if wind_dir == "right" else "L"
@@ -719,9 +723,14 @@ class LoomingParadigm(BaseParadigm):
             t_col = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
 
             # 严格依据时间轴进行状态切片
-            if elapsed_time >= t_col + 1.0:
+            # 刺激结束后进入静默录制窗口（PostStimulus），确保数据采集完整
+            if elapsed_time >= t_col + 1.0 + self._post_delay:
                 is_done = True
-                phase = "PostLooming_End"
+                phase = "PostStimulus_End"
+            elif elapsed_time >= t_col + 1.0:
+                theta = self.init_deg
+                phase = "PostStimulus"
+                stim_active = 0
             elif elapsed_time >= t_col:
                 theta = self.max_deg
                 # 越过 TTC=0 瞬间，发射特征 Phase 触发 Worker 记录
@@ -735,8 +744,12 @@ class LoomingParadigm(BaseParadigm):
                 stim_active = 1
 
         elif t_type == "baseline_wind":
-            if elapsed_time >= (self._baseline_delay + self._baseline_post):
+            if elapsed_time >= (self._baseline_delay + self._baseline_post + self._post_delay):
                 is_done = True
+            elif elapsed_time >= (self._baseline_delay + self._baseline_post):
+                phase = "PostStimulus"
+                theta = self.init_deg
+                stim_active = 0
             else:
                 phase = "Baseline"
                 theta = self.init_deg
@@ -748,7 +761,7 @@ class LoomingParadigm(BaseParadigm):
             "lime"
             if phase == "Looming"
             else ("yellow" if phase == "Collision_TTC0"
-            else ("red" if phase == "PostLooming_End"
+            else ("gray" if phase in ("PostStimulus", "PostStimulus_End")
             else ("orange" if phase == "Baseline" else "cyan")))
         )
         radius_ratio = self._deg_to_pix(theta) / self.per_screen_w_px
@@ -906,6 +919,7 @@ class ClassicLoomingParadigm(BaseParadigm):
         return trials
 
     def prepare_trial(self, trial_context: dict) -> str:
+        self._post_delay = random.uniform(1.5, 2.5)
         return ""
 
     def _deg_to_pix(self, deg: float) -> float:
@@ -1046,10 +1060,15 @@ class ClassicLoomingParadigm(BaseParadigm):
         phase = "Trial"
 
         # 严格依据时间轴进行相变切片
-        if elapsed_time >= t_col + 1.0:
+        # 刺激结束后进入静默录制窗口（PostStimulus），确保数据采集完整
+        if elapsed_time >= t_col + 1.0 + self._post_delay:
             is_done = True
-            theta = final_deg
-            phase = "PostLooming_End"
+            theta = init_deg
+            phase = "PostStimulus_End"
+        elif elapsed_time >= t_col + 1.0:
+            theta = init_deg
+            phase = "PostStimulus"
+            stim_active = 0
         elif elapsed_time >= t_col:
             theta = final_deg
             phase = "Collision_TTC0"
@@ -1061,7 +1080,10 @@ class ClassicLoomingParadigm(BaseParadigm):
             stim_active = 1
 
         cmds = self._build_stimulus_commands(side, theta, bool(stim_active))
-        ui_color = "lime" if phase == "Looming" else "cyan"
+        ui_color = (
+            "lime" if phase == "Looming"
+            else ("gray" if phase in ("PostStimulus", "PostStimulus_End") else "cyan")
+        )
 
         tel = {
             "phase": phase,
@@ -1221,6 +1243,7 @@ class OpticFlowParadigm(BaseParadigm):
         ]
 
     def prepare_trial(self, trial_context: dict) -> str:
+        self._post_delay = random.uniform(1.5, 2.5)
         density = trial_context["density"]
         coherence = trial_context["coherence"]
         direction = trial_context["direction"]
@@ -1294,7 +1317,7 @@ class OpticFlowParadigm(BaseParadigm):
         speed = trial_context["speed"]
         density = trial_context["density"]
 
-        is_done = elapsed_time >= trial_context["trial_duration"]
+        is_done = elapsed_time >= trial_context["trial_duration"] + self._post_delay
 
         dt = elapsed_time - self._last_time
         if dt <= 0:
@@ -1513,6 +1536,7 @@ class MovementTraceParadigm(BaseParadigm):
         return [{"type": "movement_trace", "trial_idx": i} for i in range(n)]
 
     def prepare_trial(self, trial_context: dict) -> str:
+        self._post_delay = random.uniform(1.5, 2.5)
         self._t_accum = 0.0
         self._last_sin = 0.0
         self._trail_x = np.zeros(self.n_trail, dtype=np.float64)
@@ -1602,7 +1626,7 @@ class MovementTraceParadigm(BaseParadigm):
             *sync,
         ]
 
-        is_done = elapsed_time >= self.trial_duration
+        is_done = elapsed_time >= self.trial_duration + self._post_delay
 
         tel = {
             "phase": "MovementTrace",
@@ -1696,6 +1720,7 @@ class BlankParadigm(BaseParadigm):
         ]
 
     def prepare_trial(self, trial_context: dict) -> str:
+        self._post_delay = random.uniform(1.5, 2.5)
         return ""
 
     def _build_blank_bg(self) -> dict:
@@ -1726,7 +1751,7 @@ class BlankParadigm(BaseParadigm):
         self, elapsed_time: float, trial_context: dict, hw_telemetry: dict
     ) -> Tuple[bool, List[dict], dict]:
         self._frame_counter += 1
-        is_done = elapsed_time >= trial_context["trial_duration"]
+        is_done = elapsed_time >= trial_context["trial_duration"] + self._post_delay
 
         sync = self._build_sync_markers(True, "dual")
         tel = {
@@ -1888,6 +1913,7 @@ class GratingParadigm(BaseParadigm):
         ]
 
     def prepare_trial(self, trial_context: dict) -> str:
+        self._post_delay = random.uniform(1.5, 2.5)
         return ""
 
     def _deg_to_pix(self, deg: float) -> float:
@@ -2087,7 +2113,7 @@ class GratingParadigm(BaseParadigm):
         hw_telemetry: dict,
     ) -> Tuple[bool, List[dict], dict]:
         self._frame_counter += 1
-        is_done = elapsed_time >= trial_context["trial_duration"]
+        is_done = elapsed_time >= trial_context["trial_duration"] + self._post_delay
 
         tf = trial_context.get("tf", self.tf)
         dynamic_phase = (elapsed_time * tf) % 1.0
@@ -2283,6 +2309,8 @@ class SingleLoomingParadigm(BaseParadigm):
         return trials
 
     def prepare_trial(self, trial_context: dict) -> str:
+        # 强制静默期：刺激结束后继续录制，确保数据窗口完整
+        self._post_delay = random.uniform(1.5, 2.5)
         if trial_context["type"] == "looming_wind":
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir == "none":
@@ -2296,8 +2324,15 @@ class SingleLoomingParadigm(BaseParadigm):
             dir_char = "R" if wind_dir == "right" else "L"
             return f"<{dir_char},{delay_ms}>"
         elif trial_context["type"] == "baseline_wind":
-            self._baseline_delay = random.uniform(0.1, 1.2)
+            # 使用默认 looming 参数 (100ms, 2°) 计算等效静默期
+            lv_s = 100 / 1000.0
+            init_rad = math.radians(2.0 / 2)
+            t_col_s = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
+
+            # baseline_delay 严格对齐 looming 的前导时间 (约 5.72秒)
+            self._baseline_delay = t_col_s
             self._baseline_post = random.uniform(1.0, 2.0)
+
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir != "none":
                 dir_char = "R" if wind_dir == "right" else "L"
@@ -2357,9 +2392,15 @@ class SingleLoomingParadigm(BaseParadigm):
             init_rad = math.radians(self.init_deg / 2)
             t_col = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
 
-            if elapsed_time >= t_col + 1.0:
+            # 严格依据时间轴进行状态切片
+            # 刺激结束后进入静默录制窗口（PostStimulus），确保数据采集完整
+            if elapsed_time >= t_col + 1.0 + self._post_delay:
                 is_done = True
-                phase = "PostLooming_End"
+                phase = "PostStimulus_End"
+            elif elapsed_time >= t_col + 1.0:
+                theta = self.init_deg
+                phase = "PostStimulus"
+                stim_active = 0
             elif elapsed_time >= t_col:
                 theta = self.max_deg
                 phase = "Collision_TTC0"
@@ -2372,8 +2413,12 @@ class SingleLoomingParadigm(BaseParadigm):
                 stim_active = 1
 
         elif t_type == "baseline_wind":
-            if elapsed_time >= (self._baseline_delay + self._baseline_post):
+            if elapsed_time >= (self._baseline_delay + self._baseline_post + self._post_delay):
                 is_done = True
+            elif elapsed_time >= (self._baseline_delay + self._baseline_post):
+                phase = "PostStimulus"
+                theta = self.init_deg
+                stim_active = 0
             else:
                 phase = "Baseline"
                 theta = self.init_deg
@@ -2385,7 +2430,7 @@ class SingleLoomingParadigm(BaseParadigm):
             "lime"
             if phase == "Looming"
             else ("yellow" if phase == "Collision_TTC0"
-            else ("red" if phase == "PostLooming_End"
+            else ("gray" if phase in ("PostStimulus", "PostStimulus_End")
             else ("orange" if phase == "Baseline" else "cyan")))
         )
         radius_ratio = self._deg_to_pix(theta) / self.per_screen_w_px
@@ -2407,6 +2452,167 @@ class SingleLoomingParadigm(BaseParadigm):
 
 
 # ---------------------------------------------------------------------------
+# Wind Paradigm (Pure wind stimulus, no visual)
+# ---------------------------------------------------------------------------
+
+
+class WindParadigm(BaseParadigm):
+    EXPERIMENT_PATTERNS = {
+        "Wind Only": "wind_only",
+    }
+
+    def __init__(self, debug_mode: bool = False, config: dict = None):
+        self.config = config or {}
+        self.min_delay = float(
+            self.config.get("Min Delay (s)", self._schema_default("Min Delay (s)"))
+        )
+        self.max_delay = float(
+            self.config.get("Max Delay (s)", self._schema_default("Max Delay (s)"))
+        )
+        self.wind_duration = 2.0  # fixed recording period after wind onset
+
+        screen_w_px = int(self.config.get("Screen Width (px)", 3840))
+        screen_h_px = int(self.config.get("Screen Height (px)", 1080))
+
+        self.screen_w = float(screen_w_px // 3 if debug_mode else screen_w_px)
+        self.screen_h = float(screen_h_px // 2 if debug_mode else screen_h_px)
+        self._win_w = self.screen_w
+        self._win_h = self.screen_h
+        self._frame_counter = 0
+
+    @classmethod
+    def get_available_patterns(cls) -> List[str]:
+        return list(cls.EXPERIMENT_PATTERNS.keys())
+
+    @classmethod
+    def get_parameter_schema(cls) -> Dict[str, Dict[str, Any]]:
+        return {
+            "Min Delay (s)": {
+                "type": "float",
+                "default": 0.05,
+                "min": 0.0,
+                "max": 60.0,
+                "label": "Min Delay (s)",
+            },
+            "Max Delay (s)": {
+                "type": "float",
+                "default": 0.20,
+                "min": 0.0,
+                "max": 60.0,
+                "label": "Max Delay (s)",
+            },
+            "Execution Mode": {
+                "type": "choice",
+                "default": "Auto",
+                "choices": ["Auto", "Manual", "Kinematic"],
+                "label": "Execution Mode",
+            },
+        }
+
+    @classmethod
+    def get_sync_channels(cls) -> List[str]:
+        return ["Trial Active", "Wind Onset"]
+
+    def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
+        sides = ["L"] * 9 + ["R"] * 9
+        random.shuffle(sides)
+        trials = []
+        for i, side in enumerate(sides):
+            delay_sec = random.uniform(self.min_delay, self.max_delay)
+            trials.append({
+                "type": "wind_only",
+                "trial_idx": i,
+                "side": side,
+                "delay_sec": delay_sec,
+            })
+        return trials
+
+    def prepare_trial(self, trial_context: dict) -> str:
+        self._wind_triggered = False
+        self._post_delay = random.uniform(1.5, 2.5)
+        return ""
+
+    def _build_blank_bg(self) -> dict:
+        return {
+            "id": "_bg",
+            "type": "rect",
+            "width": self.screen_w,
+            "height": self.screen_h,
+            "pos": (0, 0),
+            "fillColor": [0, 0, 0],
+            "lineColor": [0, 0, 0],
+        }
+
+    def get_idle_frame(self, hw_telemetry: dict) -> Tuple[List[dict], dict]:
+        sync = self._build_sync_markers(False, "dual")
+        tel = {
+            "phase": "Idle",
+            "hw_cmd": None,
+            "ui_color": "cyan",
+            "ui_metrics": {
+                **hw_telemetry,
+            },
+            "ui_twin": {
+                "side": "—",
+                "radius_ratio": 0.0,
+            },
+        }
+        return [self._build_blank_bg(), *sync], tel
+
+    def process_frame(
+        self, elapsed_time: float, trial_context: dict, hw_telemetry: dict
+    ) -> Tuple[bool, List[dict], dict]:
+        self._frame_counter += 1
+        delay_sec = trial_context["delay_sec"]
+        side = trial_context["side"]
+
+        hw_cmd = None
+        phase = "Waiting"
+
+        if not self._wind_triggered and elapsed_time >= delay_sec:
+            self._wind_triggered = True
+            self._wind_onset_time = elapsed_time
+            hw_cmd = f"<{side},0>"
+            phase = "Wind"
+        elif self._wind_triggered:
+            wind_elapsed = elapsed_time - self._wind_onset_time
+            if wind_elapsed >= self.wind_duration + self._post_delay:
+                phase = "PostWind_End"
+            elif wind_elapsed >= self.wind_duration:
+                phase = "PostWind"
+            else:
+                phase = "Wind"
+
+        is_done = (
+            self._wind_triggered
+            and (elapsed_time - self._wind_onset_time) >= self.wind_duration + self._post_delay
+        )
+
+        sync = self._build_sync_markers(True, "dual")
+        ui_color = (
+            "lime" if phase == "Wind"
+            else ("gray" if phase in ("PostWind", "PostWind_End") else "cyan")
+        )
+        twin_side = "left" if side == "L" else "right"
+        tel = {
+            "phase": phase,
+            "hw_cmd": hw_cmd,
+            "ui_color": ui_color,
+            "ui_metrics": {
+                "side": side,
+                "delay_sec": round(delay_sec, 3),
+                "wind_triggered": self._wind_triggered,
+                **hw_telemetry,
+            },
+            "ui_twin": {
+                "side": twin_side,
+                "radius_ratio": 1.0 if phase == "Wind" else 0.0,
+            },
+        }
+        return is_done, [self._build_blank_bg(), *sync], tel
+
+
+# ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
 
@@ -2419,6 +2625,7 @@ PARADIGM_REGISTRY: Dict[str, type] = {
     "Blank": BlankParadigm,
     "Grating": GratingParadigm,
     "SingleLooming": SingleLoomingParadigm,
+    "Wind": WindParadigm,
 }
 
 
