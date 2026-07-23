@@ -421,6 +421,360 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             },
         }
         return is_done, cmds, tel
+
+
+
+class LuminanceModulationParadigm(BaseParadigm):
+    """
+    画面全体の輝度を1秒間かけて灰色(0,0,0)から黒(-1,-1,-1)へ減衰させる刺激パラダイム。
+
+    輝度の減少カーブは以下の4種類:
+      - linear      : 線形に暗くなる
+      - exponential : 指数関数的に暗くなる（最初はゆっくり、終盤で急激に暗くなる）
+      - sigmoid     : シグモイド関数的に暗くなる（遷移の途中で急激に暗くなる）
+      - logarithmic : 対数関数的に暗くなる（最初に一気に暗くなり、その後はなだらか）
+
+    どのカーブも t=0 で厳密に輝度差0（灰色）、t=遷移時間 で厳密に輝度差1（黒）になるよう
+    正規化されているため、遷移時間を変更してもピッタリ1.0で完全な黒に到達する。
+
+    同期マーカー: 輝度遷移中は _build_sync_markers() により白色（[1,1,1]）で点灯し続ける。
+    遷移終了後、同じ同期マーカー自体が条件ごとに決まった回数だけ点滅することで、
+    どの輝度カーブが提示されたかを判別できるようにする（専用の識別マーカーは使わない）。
+      - linear      : 1回点滅
+      - exponential : 2回点滅
+      - sigmoid     : 3回点滅
+      - logarithmic : 4回点滅
+    タイムライン: ベースライン → 輝度遷移（マーカー点灯） → 遷移後フラッシュ（マーカーが
+    点滅回数で条件を符号化） → 黒保持 → 終了。
+    """
+
+    EXPERIMENT_PATTERNS = {
+        "session1": [
+            {"name": "Linear Darkening",      "type": "linear"},
+            {"name": "Exponential Darkening", "type": "exponential"},
+            {"name": "Sigmoid Darkening",     "type": "sigmoid"},
+            {"name": "Logarithmic Darkening", "type": "logarithmic"},
+        ],
+    }
+
+    # 刺激種別ごとの識別マーカーの点滅回数
+    STIM_FLASH_COUNT = {
+        "linear": 1,
+        "exponential": 2,
+        "sigmoid": 3,
+        "logarithmic": 4,
+    }
+
+    def __init__(self, debug_mode: bool = False, config: dict = None):
+        self.config = config or {}
+
+        screen_w_px = int(self.config.get("Screen Width (px)", 1920))
+        screen_h_px = int(self.config.get("Screen Height (px)", 1080))
+
+        self.transition_duration = float(
+            self.config.get("Transition Duration (s)", self._schema_default("Transition Duration (s)"))
+        )
+        self.pre_baseline = float(
+            self.config.get("Pre-Transition Baseline (s)", self._schema_default("Pre-Transition Baseline (s)"))
+        )
+        self.post_hold = float(
+            self.config.get("Post-Transition Hold (s)", self._schema_default("Post-Transition Hold (s)"))
+        )
+        self.k_exp = float(
+            self.config.get("Exponential Steepness (k)", self._schema_default("Exponential Steepness (k)"))
+        )
+        self.k_log = float(
+            self.config.get("Logarithmic Steepness (k)", self._schema_default("Logarithmic Steepness (k)"))
+        )
+        self.k_sig = float(
+            self.config.get("Sigmoid Steepness (k)", self._schema_default("Sigmoid Steepness (k)"))
+        )
+        self.flash_on = float(
+            self.config.get("Identification Flash On (s)", self._schema_default("Identification Flash On (s)"))
+        )
+        self.flash_off = float(
+            self.config.get("Identification Flash Off (s)", self._schema_default("Identification Flash Off (s)"))
+        )
+        self.execution_mode = str(
+            self.config.get("Execution Mode", self._schema_default("Execution Mode"))
+        )
+
+        self.scale = 0.3 if debug_mode else 1.0
+        self._win_w = screen_w_px // 3 if debug_mode else screen_w_px
+        self._win_h = screen_h_px // 2 if debug_mode else screen_h_px
+        self.mask_w = self._win_w
+        self.mask_h = self._win_h
+        self._frame_counter = 0
+
+    # ---------------------------------------------------------------- #
+    # スキーマ定義
+    # ---------------------------------------------------------------- #
+    @classmethod
+    def get_available_patterns(cls) -> List[str]:
+        return list(cls.EXPERIMENT_PATTERNS.keys())
+
+    @classmethod
+    def get_parameter_schema(cls) -> Dict[str, Dict[str, Any]]:
+        return {
+            "Transition Duration (s)": {
+                "type": "float", "default": 1.0, "min": 0.1, "max": 10.0,
+                "label": "Transition Duration (s)",
+            },
+            "Pre-Transition Baseline (s)": {
+                "type": "float", "default": 0.5, "min": 0.0, "max": 5.0,
+                "label": "Pre-Transition Baseline (s)",
+            },
+            "Post-Transition Hold (s)": {
+                "type": "float", "default": 0.5, "min": 0.0, "max": 5.0,
+                "label": "Post-Transition Hold (s)",
+            },
+            "Exponential Steepness (k)": {
+                "type": "float", "default": 5.0, "min": 0.1, "max": 20.0,
+                "label": "Exponential Steepness (k)",
+            },
+            "Logarithmic Steepness (k)": {
+                "type": "float", "default": 9.0, "min": 0.1, "max": 50.0,
+                "label": "Logarithmic Steepness (k)",
+            },
+            "Sigmoid Steepness (k)": {
+                "type": "float", "default": 10.0, "min": 1.0, "max": 30.0,
+                "label": "Sigmoid Steepness (k)",
+            },
+            "Identification Flash On (s)": {
+                "type": "float", "default": 0.05, "min": 0.02, "max": 1.0,
+                "label": "Identification Flash On (s)",
+            },
+            "Identification Flash Off (s)": {
+                "type": "float", "default": 0.05, "min": 0.02, "max": 1.0,
+                "label": "Identification Flash Off (s)",
+            },
+            "Execution Mode": {
+                "type": "choice",
+                "default": "Manual",
+                "choices": ["Manual", "Auto"],
+                "label": "Execution Mode",
+            },
+            "Screen Width (px)": {
+                "type": "int", "default": 1920, "min": 100, "max": 7680,
+                "label": "Screen Width (px)",
+            },
+            "Screen Height (px)": {
+                "type": "int", "default": 1080, "min": 100, "max": 4320,
+                "label": "Screen Height (px)",
+            },
+            "Number of Trials": {
+                "type": "int", "default": 20, "min": 1, "max": 9999,
+                "label": "Number of Trials",
+            },
+        }
+
+    @classmethod
+    def get_sync_channels(cls) -> List[str]:
+        return ["Luminance Transition", "Phase Flip", "Stimulus ID Flash"]
+
+    @classmethod
+    def get_telemetry_schema(cls) -> list:
+        return [
+            (0, 0, "ard_time"),
+            (1, 0, "stim_state"),
+        ]
+
+    @classmethod
+    def get_mock_generator(cls) -> Callable[[int], str]:
+        def generator(t_ard: int) -> str:
+            return f"{t_ard},0"
+        return generator
+
+    # ---------------------------------------------------------------- #
+    # 輝度減少カーブ（0→1に正規化。0=変化前, 1=変化完了）
+    # ---------------------------------------------------------------- #
+    def _curve_value(self, pattern_type: str, t_norm: float) -> float:
+        t_norm = min(max(t_norm, 0.0), 1.0)
+
+        if pattern_type == "linear":
+            g = t_norm
+
+        elif pattern_type == "exponential":
+            # 最初はゆっくり、終盤で急激に暗くなる（加速カーブ）
+            k = self.k_exp
+            g = t_norm if k == 0 else (math.exp(k * t_norm) - 1) / (math.exp(k) - 1)
+
+        elif pattern_type == "logarithmic":
+            # 最初に一気に暗くなり、その後はなだらか（減速カーブ）
+            k = self.k_log
+            g = t_norm if k <= 0 else math.log(1 + k * t_norm) / math.log(1 + k)
+
+        elif pattern_type == "sigmoid":
+            # 遷移の中間で急激に暗くなる（S字カーブ）
+            k = self.k_sig
+
+            def s(x: float) -> float:
+                return 1.0 / (1.0 + math.exp(-k * (x - 0.5)))
+
+            s0, s1 = s(0.0), s(1.0)
+            g = (s(t_norm) - s0) / (s1 - s0)
+
+        else:
+            g = t_norm
+
+        return g
+
+    # ---------------------------------------------------------------- #
+    # 描画コマンド生成
+    # ---------------------------------------------------------------- #
+    def _build_flash_encoded_sync_markers(self, flash_on: bool) -> List[dict]:
+        """輝度遷移終了後、同期マーカーそのものを使って刺激種別を符号化するための点滅。
+        _build_sync_markers()の"single"モードと同じ2つの位置を再利用し、
+        両方とも同じon/off状態（白/黒）で点滅させる。
+        """
+        margin, w, h = 10, 60, 60
+        half_w = self._win_w / 2.0
+        half_h = self._win_h / 2.0
+        positions = [
+            (half_w - margin - w * 1.5 - margin, -half_h + margin + h / 2),
+            (half_w - margin - w / 2, -half_h + margin + h / 2),
+        ]
+        color = [1, 1, 1] if flash_on else [-1, -1, -1]
+        cmds = []
+        for i, pos in enumerate(positions):
+            cmds.append({
+                "id": f"_sync_{i}",
+                "type": "rect",
+                "width": w,
+                "height": h,
+                "pos": pos,
+                "fillColor": color,
+                "lineColor": color,
+                "lineWidth": 0,
+            })
+        return cmds
+
+    def _build_stimulus_commands(self, luminance: float, marker_cmds: List[dict]) -> List[dict]:
+        lum = [luminance, luminance, luminance]
+
+        bg = {
+            "id": "_bg", "type": "rect", "width": self.mask_w, "height": self.mask_h,
+            "pos": (0, 0), "fillColor": lum, "lineColor": lum, "lineWidth": 0,
+        }
+
+        # ガイドライン Rule 3: 同期マーカーはシングル画面用に最後に必ず追加する
+        return [bg, *marker_cmds]
+
+    # ---------------------------------------------------------------- #
+    # 試行生成・準備
+    # ---------------------------------------------------------------- #
+    def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
+        stimuli = self.EXPERIMENT_PATTERNS[pattern_key]
+        num_blocks = int(self.config.get("Number of Trials", self._schema_default("Number of Trials")))
+        trials = []
+        for _ in range(num_blocks):
+            block = [
+                {"stimulus_name": p["name"], "type": p["type"]}
+                for p in stimuli
+            ]
+            random.shuffle(block)
+            trials.extend(block)
+        return trials
+
+    def prepare_trial(self, trial_context: dict) -> str:
+        # ガイドライン Rule 1: trial開始時にフレームカウンターをリセット
+        self._frame_counter = 0
+        return ""  # 外部ハードウェアへのコマンドは不要
+
+    # ---------------------------------------------------------------- #
+    # フレーム処理
+    # ---------------------------------------------------------------- #
+    def get_idle_frame(self, hw_telemetry: dict) -> Tuple[List[dict], dict]:
+        lum = [0, 0, 0]
+        bg = {
+            "id": "_bg", "type": "rect", "width": self.mask_w, "height": self.mask_h,
+            "pos": (0, 0), "fillColor": lum, "lineColor": lum, "lineWidth": 0,
+        }
+        sync = self._build_sync_markers(False, "single")
+        cmds = [bg, *sync]
+        tel = {
+            "phase": "Idle",
+            "hw_cmd": None,
+            "ui_color": "cyan",
+            "ui_metrics": {"luminance": 0.0, **hw_telemetry},
+            "ui_twin": {"luminance_ratio": 0.0},
+        }
+        return cmds, tel
+
+    def process_frame(
+        self, elapsed_time: float, trial_context: dict, hw_telemetry: dict
+    ) -> Tuple[bool, List[dict], dict]:
+        # ガイドライン Rule 1: 毎フレームカウントアップ
+        self._frame_counter += 1
+
+        t_type = trial_context["type"]
+        stim_label = trial_context.get("stimulus_name", "")
+
+        flash_count = self.STIM_FLASH_COUNT.get(t_type, 1)
+        cycle = self.flash_on + self.flash_off
+
+        t_baseline_end = self.pre_baseline
+        t_transition_end = t_baseline_end + self.transition_duration
+        t_flash_end = t_transition_end + flash_count * cycle
+        t_hold_end = t_flash_end + self.post_hold
+
+        is_done = False
+        marker_cmds: List[dict] = []
+
+        if elapsed_time < t_baseline_end:
+            phase = "Baseline"
+            g = 0.0
+            marker_cmds = self._build_sync_markers(False, "single")
+        elif elapsed_time < t_transition_end:
+            phase = "Transitioning"
+            t_norm = (elapsed_time - t_baseline_end) / self.transition_duration
+            g = self._curve_value(t_type, t_norm)
+            marker_cmds = self._build_sync_markers(True, "single")
+        elif elapsed_time < t_flash_end:
+            phase = "Post-Transition Flash"
+            g = 1.0
+            # 遷移終了後、同期マーカー自体を点滅回数で条件を符号化する
+            t_since_flash_start = elapsed_time - t_transition_end
+            idx = int(t_since_flash_start // cycle)
+            local_t = t_since_flash_start % cycle
+            flash_on = idx < flash_count and local_t < self.flash_on
+            marker_cmds = self._build_flash_encoded_sync_markers(flash_on)
+        elif elapsed_time < t_hold_end:
+            phase = "Hold_Black"
+            g = 1.0
+            marker_cmds = self._build_sync_markers(False, "single")
+        else:
+            is_done = True
+            phase = "Done"
+            g = 1.0
+            marker_cmds = self._build_sync_markers(False, "single")
+
+        luminance = -g  # 0 (灰色) -> -1 (黒)
+        cmds = self._build_stimulus_commands(luminance, marker_cmds)
+
+        ui_color = (
+            "lime" if phase == "Transitioning"
+            else ("magenta" if phase == "Post-Transition Flash"
+            else ("red" if phase == "Hold_Black" else "cyan"))
+        )
+
+        display_phase = f"{phase} | {stim_label}" if stim_label else phase
+
+        tel = {
+            "phase": display_phase,
+            "hw_cmd": None,
+            "ui_color": ui_color,
+            "ui_metrics": {
+                "luminance": round(luminance, 3),
+                **hw_telemetry,
+            },
+            "ui_twin": {
+                "luminance_ratio": g,
+            },
+        }
+        return is_done, cmds, tel
+
+
 # ---------------------------------------------------------------------------
 # Looming Paradigm (Multi-modal: Visual + Wind)
 # ---------------------------------------------------------------------------
@@ -2620,6 +2974,7 @@ class WindParadigm(BaseParadigm):
 
 PARADIGM_REGISTRY: Dict[str, type] = {
     "SingleMonitorMultimodalParadigm": SingleMonitorMultimodalParadigm,
+    "LuminanceModulationParadigm": LuminanceModulationParadigm,
     "Looming": LoomingParadigm,
     "ClassicLooming": ClassicLoomingParadigm,
     "OpticFlow": OpticFlowParadigm,
