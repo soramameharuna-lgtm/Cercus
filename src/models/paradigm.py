@@ -373,7 +373,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             init_rad = math.radians(init_deg / 2)
             t_col = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
 
-            if elapsed_time >= t_col + 1.0:
+            if elapsed_time >= t_col + 3.0:
                 is_done = True
                 phase = "PostLooming_End"
             elif elapsed_time >= t_col:
@@ -685,7 +685,7 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             init_rad = math.radians(init_deg / 2)
             t_col = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
  
-            if elapsed_time >= t_col + 1.0:
+            if elapsed_time >= t_col + 3.0:
                 is_done = True
                 phase = "PostLooming_End"
             elif elapsed_time >= t_col:
