@@ -136,8 +136,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             {"name": "Baseline Visual",              "type": "baseline_visual", "target_ttc_ms": None},
             {"name": "Baseline Wind",                "type": "baseline_wind",   "target_ttc_ms": None},
             {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind",    "target_ttc_ms": -1500},
-            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500},
-            {"name": "Looming + Wind (TTC 0ms)",     "type": "looming_wind",    "target_ttc_ms": 0},
+            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500}
         ],
     }
 
@@ -203,7 +202,7 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
             },
             "Final Degree (°)": {
                 "type": "float",
-                "default": 100.0,
+                "default": 180.0,
                 "min": 1.0,
                 "max": 179.9,
                 "label": "Final Degree (°)",
@@ -428,8 +427,7 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             {"name": "Baseline Visual",              "type": "baseline_visual", "target_ttc_ms": None},
             {"name": "Baseline Wind",                "type": "baseline_wind",   "target_ttc_ms": None},
             {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind",    "target_ttc_ms": -1500},
-            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500},
-            {"name": "Looming + Wind (TTC 0ms)",     "type": "looming_wind",    "target_ttc_ms": 0},
+            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500}
         ],
     }
  
@@ -505,7 +503,7 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             },
             "Final Degree (°)": {
                 "type": "float",
-                "default": 100.0,
+                "default": 180.0,
                 "min": 1.0,
                 "max": 179.9,
                 "label": "Final Degree (°)",
