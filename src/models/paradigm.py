@@ -421,21 +421,56 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
         }
         return is_done, cmds, tel
 
-class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
+class DualMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
     EXPERIMENT_PATTERNS = {
         "session1": [
-            {"name": "Baseline Visual",              "type": "baseline_visual", "target_ttc_ms": None},
-            {"name": "Baseline Wind",                "type": "baseline_wind",   "target_ttc_ms": None},
-            {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind",    "target_ttc_ms": -1500},
-            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind",    "target_ttc_ms": -500}
+            # onset_offset_ms: looming開始時刻を基準にした気流タイミング（TTCは試行生成時に l/v・初期角から算出）
+            {"name": None,                           "type": "looming_wind", "target_ttc_ms": None, "onset_offset_ms": -1000},
+            {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind", "target_ttc_ms": -1500},
+            {"name": "Looming + Wind (TTC -1000ms)", "type": "looming_wind", "target_ttc_ms": -1000},
+            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind", "target_ttc_ms": -500},
+            {"name": "Looming + Wind (TTC +1000ms)", "type": "looming_wind", "target_ttc_ms": 1000},
         ],
     }
- 
+
+    # 各試行の冒頭で、初期角のまま静止させる時間（looming開始前に気流を出すため）
+    PRE_HOLD_S = 2.0
+
+    # 気流は常にこのチャンネルから出す（ルーミングの提示モニターとは無関係）
+    WIND_CHANNEL = "L"
+
+    # looming開始前に気流を出す試行で、Arduino の起点にするため試行開始時に点灯させる短いマーカーの長さ
+    TRIGGER_PULSE_S = 0.05
+
+    @staticmethod
+    def _t_col_s(lv_ms: float, init_deg: float) -> float:
+        """looming開始から衝突(TTC=0)までの時間 [s]"""
+        tan_half = math.tan(math.radians(init_deg / 2))
+        return (lv_ms / 1000.0) / tan_half if tan_half != 0 else 0.0
+
+    def _wind_plan(self, trial_context: dict) -> Tuple[bool, int]:
+        """(試行開始時にトリガーパルスを出すか, Arduino に送る delay[ms]) を返す。
+
+        Arduino は同期マーカーが点灯した瞬間を起点に delay を数える。
+        マーカーは通常 looming 中だけ点灯する（LabChart で視覚刺激の区間を計測するため）ので、
+        起点は looming 開始。気流が looming 開始より前になる試行だけ、
+        試行開始時に短いパルスを出して起点を試行開始にずらす。
+        """
+        t_col_s = self._t_col_s(
+            trial_context.get("lv_ratio_ms", 100), trial_context["initial_angle_deg"]
+        )
+        # 試行開始から気流までの時間: PRE_HOLD_S 静止 → looming開始 → t_col_s 後に衝突(TTC=0)
+        wind_ms = int(round((self.PRE_HOLD_S + t_col_s) * 1000)) + trial_context["target_ttc_ms"]
+        onset_ms = int(round(self.PRE_HOLD_S * 1000))
+        if wind_ms < onset_ms:
+            return True, max(0, wind_ms)
+        return False, wind_ms - onset_ms
+
     def __init__(self, debug_mode: bool = False, config: dict = None):
         self.config = config or {}
         self.viewing_distance_cm = float(self.config.get("Viewing Distance (cm)", 30.0))
         self.screen_width_cm = float(self.config.get("Screen Width (cm)", 53.0))
- 
+
         # GUIから動的に取得（未設定時のフォールバックとして_schema_defaultを使用）
         self.lv_ratio_ms = float(
             self.config.get("l/v Ratio (ms)", self._schema_default("l/v Ratio (ms)"))
@@ -446,7 +481,7 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
         self.max_deg = float(
             self.config.get("Final Degree (°)", self._schema_default("Final Degree (°)"))
         )
- 
+
         # 背景色・刺激色（GUIからはグレースケール値を1つ入力し、RGB3チャンネルに複製する）
         _bg_v = float(
             self.config.get("Background Color", self._schema_default("Background Color"))
@@ -456,33 +491,40 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
         )
         self.bg_color = [_bg_v, _bg_v, _bg_v]
         self.stim_color = [_stim_v, _stim_v, _stim_v]
- 
-        screen_w_px = int(self.config.get("Screen Width (px)", 1920))
+
+        screen_w_px = int(self.config.get("Screen Width (px)", 3840))
         screen_h_px = int(self.config.get("Screen Height (px)", 1080))
- 
+        bezel_width_px = int(self.config.get("Bezel Width (px)", 0))
+
         self._baseline_delay = 1.0
         self._baseline_post = 1.5
- 
+
         self.scale = 0.3 if debug_mode else 1.0
         self._win_w = screen_w_px // 3 if debug_mode else screen_w_px
         self._win_h = screen_h_px // 2 if debug_mode else screen_h_px
         self._frame_counter = 0
- 
+
+        # 左右2モニター構成: ウィンドウ幅を2分割し、各モニター中央に刺激を置く
         if debug_mode:
-            self.per_screen_w_px = screen_w_px // 3
-            self.mask_w = screen_w_px // 3
+            self.per_screen_w_px = screen_w_px // 6
+            self.c_l = -screen_w_px // 12
+            self.c_r = screen_w_px // 12
+            self.mask_w = screen_w_px // 6
             self.mask_h = screen_h_px // 2
         else:
-            self.per_screen_w_px = screen_w_px
-            self.mask_w = screen_w_px
+            self.per_screen_w_px = screen_w_px // 2
+            half_bezel = bezel_width_px // 2
+            self.c_l = -(screen_w_px // 4 + half_bezel)
+            self.c_r = screen_w_px // 4 + half_bezel
+            self.mask_w = screen_w_px // 2
             self.mask_h = screen_h_px
- 
+
         self.init_px = self._deg_to_pix(self.init_deg)
- 
+
     @classmethod
     def get_available_patterns(cls) -> List[str]:
         return list(cls.EXPERIMENT_PATTERNS.keys())
- 
+
     @classmethod
     def get_parameter_schema(cls) -> Dict[str, Dict[str, Any]]:
         # Single Looming と Classic Looming のスキーマを結合
@@ -530,7 +572,7 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             },
             "Screen Width (px)": {
                 "type": "int",
-                "default": 1920,
+                "default": 3840,
                 "min": 100,
                 "max": 7680,
                 "label": "Screen Width (px)",
@@ -542,6 +584,13 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
                 "max": 4320,
                 "label": "Screen Height (px)",
             },
+            "Bezel Width (px)": {
+                "type": "int",
+                "default": 0,
+                "min": 0,
+                "max": 200,
+                "label": "Bezel Width (px)",
+            },
             "Number of Trials": {
                 "type": "int",
                 "default": 100,
@@ -550,91 +599,118 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
                 "label": "Number of Trials",
             },
         }
- 
+
     @classmethod
     def get_sync_channels(cls) -> List[str]:
         return ["Trial Active", "Phase Flip"]
- 
-    def _build_stimulus_commands(self, theta: float, stim_active: bool = False) -> List[dict]:
-        r_px = self._deg_to_pix(theta)
- 
-        bg = {
-            "id": "_bg", "type": "rect", "width": self.mask_w, "height": self.mask_h,
-            "pos": (0, 0), "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0,
-        }
-        stim = {
-            "id": "stim", "type": "circle", "radius": r_px, "pos": (0, 0),
-            "fillColor": self.stim_color, "lineColor": self.stim_color, "lineWidth": 0, "edges": 256,
-        }
- 
+
+    def _build_stimulus_commands(self, side: str, theta: float, stim_active: bool = False) -> List[dict]:
+        """side 側のモニターに theta の円を描き、反対側は初期角のまま。side="both" は両側とも theta。"""
+
+        def bg(s, cx):
+            return {
+                "id": f"_bg_{s}", "type": "rect", "width": self.mask_w, "height": self.mask_h,
+                "pos": (cx, 0), "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0,
+            }
+
+        def stim(s, cx, deg):
+            return {
+                "id": f"stim_{s}", "type": "circle", "radius": self._deg_to_pix(deg), "pos": (cx, 0),
+                "fillColor": self.stim_color, "lineColor": self.stim_color, "lineWidth": 0, "edges": 256,
+            }
+
         # ガイドライン Rule 3: 同期マーカーはシングル画面用に最後に必ず追加する
         sync = self._build_sync_markers(stim_active, "single")
-        return [bg, stim, *sync]
- 
+        if side == "both":
+            return [bg("l", self.c_l), bg("r", self.c_r),
+                    stim("l", self.c_l, theta), stim("r", self.c_r, theta), *sync]
+
+        # 拡大した円が反対側モニターへはみ出さないよう、提示側を先に描き、反対側の背景で上書きする
+        active, other = ("r", "l") if side == "right" else ("l", "r")
+        pos = {"l": self.c_l, "r": self.c_r}
+        return [
+            bg(active, pos[active]), stim(active, pos[active], theta),
+            bg(other, pos[other]), stim(other, pos[other], self.init_deg),
+            *sync,
+        ]
+
     def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
         stimuli = self.EXPERIMENT_PATTERNS[pattern_key]
         num_blocks = int(self.config.get("Number of Trials", self._schema_default("Number of Trials")))
+        t_col_ms = int(round(self._t_col_s(self.lv_ratio_ms, self.init_deg) * 1000))
         trials = []
+        prev_sides = None  # ブロックペアの1つ目で各条件に割り当てた側
         for _ in range(num_blocks):
             block = []
             for p in stimuli:
+                name, ttc_ms = p["name"], p["target_ttc_ms"]
+                if p.get("onset_offset_ms") is not None:
+                    ttc_ms = p["onset_offset_ms"] - t_col_ms
+                    name = f"Looming + Wind (TTC {ttc_ms:+d}ms / onset {p['onset_offset_ms']:+d}ms)"
                 d = {
-                    "stimulus_name": p["name"],
+                    "stimulus_name": name,
                     "type": p["type"],
-                    "target_ttc_ms": p["target_ttc_ms"],
+                    "target_ttc_ms": ttc_ms,
                     "lv_ratio_ms": self.lv_ratio_ms,
                     "initial_angle_deg": self.init_deg,
                     "final_angle_deg": self.max_deg,
                 }
-                if p["type"] == "baseline_visual":
-                    d["wind_dir"], d["screen_side"] = "none", "center"
-                elif p["type"] == "baseline_wind":
-                    d["wind_dir"], d["screen_side"] = "left", "center"
-                else:
-                    d["wind_dir"], d["screen_side"] = "center", "center"
+                # 気流は常に WIND_CHANNEL から（baseline_visual のみ気流なし）
+                d["wind_dir"] = "none" if p["type"] == "baseline_visual" else "fixed"
                 block.append(d)
-            random.shuffle(block)
+
+            # ルーミング刺激の提示モニターは全試行を通して左右交互（L, R, L, R, ...）
+            sides = ["left" if (len(trials) + k) % 2 == 0 else "right" for k in range(len(block))]
+            if prev_sides is None:
+                # ブロックペアの1つ目: 自由にシャッフル
+                random.shuffle(block)
+                prev_sides = {d["stimulus_name"]: s for d, s in zip(block, sides)}
+            else:
+                # ブロックペアの2つ目: 各条件を1つ目と反対側のスロットに入れ、
+                # 2ブロックで各条件が左右1回ずつになるようにする
+                pool = {"left": [], "right": []}
+                for d in block:
+                    opposite = "right" if prev_sides[d["stimulus_name"]] == "left" else "left"
+                    pool[opposite].append(d)
+                for lst in pool.values():
+                    random.shuffle(lst)
+                block = [pool[s].pop() for s in sides]
+                prev_sides = None
+            for d, s in zip(block, sides):
+                d["screen_side"] = s
             trials.extend(block)
         return trials
- 
+
     def prepare_trial(self, trial_context: dict) -> str:
         # ガイドライン Rule 1: trial開始時にフレームカウンターをリセット
         self._frame_counter = 0 
-        
+
         if trial_context["type"] == "looming_wind":
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir == "none":
                 return ""
-            
-            # GUIで設定された l/v 比と初期角度を計算に利用
-            lv_s = trial_context.get("lv_ratio_ms", 100) / 1000.0
-            init_rad = math.radians(trial_context["initial_angle_deg"] / 2)
-            t_col_s = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
-            
-            delay_ms = max(
-                0, int(round(t_col_s * 1000)) + trial_context["target_ttc_ms"]
-            )
-            dir_char = "R" if wind_dir == "right" else "L"
-            return f"<{dir_char},{delay_ms}>"
-            
+
+            _, delay_ms = self._wind_plan(trial_context)
+            return f"<{self.WIND_CHANNEL},{delay_ms}>"
+
         elif trial_context["type"] == "baseline_wind":
             self._baseline_delay = 0
             self._baseline_post = 0.5
             wind_dir = trial_context.get("wind_dir", "none")
             if wind_dir != "none":
-                dir_char = "R" if wind_dir == "right" else "L"
+                dir_char = self.WIND_CHANNEL
                 delay_ms = int(round(self._baseline_delay * 1000))
                 return f"<{dir_char},{delay_ms}>"
         return ""
- 
+
     def _deg_to_pix(self, deg: float) -> float:
         deg = min(deg, 179.99)
         r_cm = math.tan(math.radians(deg / 2.0)) * self.viewing_distance_cm
         px = r_cm * (self.per_screen_w_px / self.screen_width_cm) * self.scale
         return min(px, self.per_screen_w_px * 2.0)
- 
+
     def get_idle_frame(self, hw_telemetry: dict) -> Tuple[List[dict], dict]:
-        cmds = self._build_stimulus_commands(self.init_deg)
+        cmds = self._build_stimulus_commands("both", self.init_deg)
         tel = {
             "phase": "Idle",
             "hw_cmd": None,
@@ -650,52 +726,67 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             },
         }
         return cmds, tel
- 
+
     def build_prewarm_commands(self) -> List[dict]:
+        # 最大半径で GPU バッファを確保（背景色で塗るので見えない）
         max_r = self._deg_to_pix(self.max_deg)
-        return [
-            {"id": "_bg", "type": "rect", "width": self.mask_w, "height": self.mask_h,
-             "pos": (0, 0), "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0},
-            {"id": "stim", "type": "circle", "radius": max_r, "pos": (0, 0),
-             "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0, "edges": 256},
-        ]
- 
+        cmds = []
+        for s, cx in (("l", self.c_l), ("r", self.c_r)):
+            cmds.append({"id": f"_bg_{s}", "type": "rect", "width": self.mask_w, "height": self.mask_h,
+                         "pos": (cx, 0), "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0})
+        for s, cx in (("l", self.c_l), ("r", self.c_r)):
+            cmds.append({"id": f"stim_{s}", "type": "circle", "radius": max_r, "pos": (cx, 0),
+                         "fillColor": self.bg_color, "lineColor": self.bg_color, "lineWidth": 0, "edges": 256})
+        return cmds
+
     def process_frame(
         self, elapsed_time: float, trial_context: dict, hw_telemetry: dict
     ) -> Tuple[bool, List[dict], dict]:
         # ガイドライン Rule 1: 毎フレームカウントアップ
         self._frame_counter += 1
-        
+
         t_type = trial_context["type"]
+        side = trial_context.get("screen_side", "left")
         stim_label = trial_context.get("stimulus_name", "")
         init_deg = trial_context.get("initial_angle_deg", self.init_deg)
         final_deg = trial_context.get("final_angle_deg", self.max_deg)
- 
+
         is_done = False
         theta = init_deg
         hw_cmd = None
         phase = "Trial"
         stim_active = 0
         wind_active = 0
- 
+
         if t_type in ["looming_wind", "baseline_visual"]:
             lv_s = trial_context.get("lv_ratio_ms", 100) / 1000.0
-            init_rad = math.radians(init_deg / 2)
-            t_col = lv_s / math.tan(init_rad) if math.tan(init_rad) != 0 else 0
- 
-            if elapsed_time >= t_col + 3.0:
+            t_col = self._t_col_s(lv_s * 1000.0, init_deg)
+            t = elapsed_time - self.PRE_HOLD_S  # looming開始からの経過時間
+
+            if t >= t_col + 3.0:
                 is_done = True
                 phase = "PostLooming_End"
-            elif elapsed_time >= t_col:
+            elif t >= t_col:
                 theta = final_deg
                 phase = "Collision_TTC0"
+            elif t < 0:
+                theta = init_deg
+                phase = "PreHold"
+                # looming開始前に気流を出す試行のみ、Arduino の起点用に試行開始時に短く点灯
+                if (
+                    t_type == "looming_wind"
+                    and elapsed_time < self.TRIGGER_PULSE_S
+                    and self._wind_plan(trial_context)[0]
+                ):
+                    stim_active = 1
+                    phase = "PreHold_TriggerPulse"
             else:
-                delta = max(t_col - elapsed_time, 0.001)
+                delta = max(t_col - t, 0.001)
                 theta = math.degrees(2 * math.atan(lv_s / delta))
                 theta = min(theta, final_deg)
                 phase = "Looming"
                 stim_active = 1
- 
+
         elif t_type == "baseline_wind":
             if elapsed_time >= (self._baseline_delay + self._baseline_post):
                 is_done = True
@@ -703,16 +794,16 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
                 phase = "Baseline"
                 theta = init_deg
                 stim_active = 1
- 
-        cmds = self._build_stimulus_commands(theta, bool(stim_active))
- 
+
+        cmds = self._build_stimulus_commands(side, theta, bool(stim_active))
+
         ui_color = (
             "lime" if phase == "Looming"
             else ("yellow" if phase == "Collision_TTC0"
             else ("red" if phase == "PostLooming_End"
             else ("orange" if phase == "Baseline" else "cyan")))
         )
- 
+
         if stim_label:
             phase = f"{phase} | {stim_label}"
         radius_ratio = self._deg_to_pix(theta) / self.per_screen_w_px
@@ -722,11 +813,11 @@ class SingleMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
             "ui_color": ui_color,
             "ui_metrics": {
                 "theta": round(theta, 1),
-                "side": "center",
+                "side": side,
                 **hw_telemetry,
             },
             "ui_twin": {
-                "side": "center",
+                "side": side,
                 "radius_ratio": radius_ratio,
             },
         }
@@ -3379,11 +3470,11 @@ class WindParadigm(BaseParadigm):
 
 PARADIGM_REGISTRY: Dict[str, type] = {
     "SingleMonitorMultimodalParadigm": SingleMonitorMultimodalParadigm,
-    "SingleMonitorMultimodalParadigm_LuminanceVariable": SingleMonitorMultimodalParadigm_LuminanceVariable,
+    "DualMonitorMultimodalParadigm_LuminanceVariable": DualMonitorMultimodalParadigm_LuminanceVariable,
     "LuminanceModulationParadigm": LuminanceModulationParadigm,
+    "RandomLvLooming": RandomLvLoomingParadigm,
     "Looming": LoomingParadigm,
     "ClassicLooming": ClassicLoomingParadigm,
-    "RandomLvLooming": RandomLvLoomingParadigm,
     "OpticFlow": OpticFlowParadigm,
     "MovementTrace": MovementTraceParadigm,
     "Blank": BlankParadigm,
