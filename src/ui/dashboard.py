@@ -955,7 +955,12 @@ class MasterDashboard:
                 row += 1
 
         # Restore execution mode selection
-        if saved_exec_mode and "Execution Mode" in self._param_vars:
+        exec_choices = p_cls.get_parameter_schema().get("Execution Mode", {}).get("choices", [])
+        if (
+            saved_exec_mode
+            and "Execution Mode" in self._param_vars
+            and saved_exec_mode in exec_choices
+        ):
             self._param_vars["Execution Mode"].set(saved_exec_mode)
 
         # 3. Render kinematic trigger parameters (only when Execution Mode is Kinematic)

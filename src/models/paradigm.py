@@ -1767,6 +1767,103 @@ class ClassicLoomingParadigm(BaseParadigm):
 
 
 # ---------------------------------------------------------------------------
+# Random l/v Looming Paradigm (Visual only, alternating L/R)
+# ---------------------------------------------------------------------------
+
+
+class RandomLvLoomingParadigm(ClassicLoomingParadigm):
+    """Classic Looming と同じ描画・時間軸で、l/v を 40/80/120ms からランダムに選び、
+    左右交互（L, R, L, R, ...）に提示する。
+    l/v は各サイドごとに均等になるようバランスをとってからシャッフルする。
+    """
+
+    LV_CHOICES_MS = (40.0, 80.0, 120.0)
+
+    EXPERIMENT_PATTERNS = {
+        "Random l/v Looming (Alternating L/R)": "Alternating",
+    }
+
+    @classmethod
+    def _schema_default(cls, key: str) -> Any:
+        # 親クラスの __init__ は "l/v Ratio (ms)" を読むが、本パラダイムでは GUI に出さない。
+        # 実際の l/v は試行ごとに trial_context["lv_ratio_ms"] で指定される。
+        if key == "l/v Ratio (ms)":
+            return cls.LV_CHOICES_MS[0]
+        return super()._schema_default(key)
+
+    @classmethod
+    def get_parameter_schema(cls) -> Dict[str, Dict[str, Any]]:
+        return {
+            "Initial Degree (°)": {
+                "type": "float",
+                "default": 2.0,
+                "min": 0.1,
+                "max": 179.0,
+                "label": "Initial Degree (°)",
+            },
+            "Final Degree (°)": {
+                "type": "float",
+                "default": 179.0,
+                "min": 1.0,
+                "max": 179.9,
+                "label": "Final Degree (°)",
+            },
+            "Number of Trials": {
+                "type": "int",
+                "default": 18,
+                "min": 1,
+                "max": 9999,
+                "label": "Number of Trials",
+            },
+            "Execution Mode": {
+                "type": "choice",
+                "default": "Auto",
+                "choices": ["Auto", "Manual"],
+                "label": "Execution Mode",
+            },
+            "Bezel Width (px)": {
+                "type": "int",
+                "default": 0,
+                "min": 0,
+                "max": 200,
+                "label": "Bezel Width (px)",
+            },
+        }
+
+    def _balanced_lv_sequence(self, n: int) -> List[float]:
+        """l/v 候補を均等に並べてシャッフルした長さ n のリストを返す。"""
+        k = len(self.LV_CHOICES_MS)
+        seq = list(self.LV_CHOICES_MS) * (n // k)
+        seq += random.sample(self.LV_CHOICES_MS, n % k)
+        random.shuffle(seq)
+        return seq
+
+    def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
+        num_trials = int(
+            self.config.get(
+                "Number of Trials", self._schema_default("Number of Trials")
+            )
+        )
+        directions = ["left" if i % 2 == 0 else "right" for i in range(num_trials)]
+        n_left = directions.count("left")
+        lv_by_side = {
+            "left": iter(self._balanced_lv_sequence(n_left)),
+            "right": iter(self._balanced_lv_sequence(num_trials - n_left)),
+        }
+
+        return [
+            {
+                "type": "classic_looming",
+                "direction": direction,
+                "lv_ratio_ms": next(lv_by_side[direction]),
+                "initial_angle_deg": self.init_deg,
+                "final_angle_deg": self.max_deg,
+            }
+            for direction in directions
+        ]
+
+
+# ---------------------------------------------------------------------------
 # Optic Flow Paradigm (Vectorized dot-motion)
 # ---------------------------------------------------------------------------
 
@@ -3286,6 +3383,7 @@ PARADIGM_REGISTRY: Dict[str, type] = {
     "LuminanceModulationParadigm": LuminanceModulationParadigm,
     "Looming": LoomingParadigm,
     "ClassicLooming": ClassicLoomingParadigm,
+    "RandomLvLooming": RandomLvLoomingParadigm,
     "OpticFlow": OpticFlowParadigm,
     "MovementTrace": MovementTraceParadigm,
     "Blank": BlankParadigm,
