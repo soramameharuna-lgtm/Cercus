@@ -1549,6 +1549,11 @@ class ClassicLoomingParadigm(BaseParadigm):
         "Classic Looming (Always Right)": "Always Right",
     }
 
+    # 衝突(TTC=0)後、最終角のまま保持する時間（暗転）[s]
+    COLLISION_HOLD_S = 1.0
+    # 暗転後、初期角に戻して記録を続ける時間の範囲 [s]（試行ごとにランダム）
+    POST_DELAY_RANGE_S = (1.5, 2.5)
+
     def __init__(self, debug_mode: bool = False, config: dict = None):
         self.config = config or {}
         self.viewing_distance_cm = float(self.config.get("Viewing Distance (cm)", 30.0))
@@ -1674,7 +1679,7 @@ class ClassicLoomingParadigm(BaseParadigm):
         return trials
 
     def prepare_trial(self, trial_context: dict) -> str:
-        self._post_delay = random.uniform(1.5, 2.5)
+        self._post_delay = random.uniform(*self.POST_DELAY_RANGE_S)
         return ""
 
     def _deg_to_pix(self, deg: float) -> float:
@@ -1816,11 +1821,11 @@ class ClassicLoomingParadigm(BaseParadigm):
 
         # 严格依据时间轴进行相变切片
         # 刺激结束后进入静默录制窗口（PostStimulus），确保数据采集完整
-        if elapsed_time >= t_col + 1.0 + self._post_delay:
+        if elapsed_time >= t_col + self.COLLISION_HOLD_S + self._post_delay:
             is_done = True
             theta = init_deg
             phase = "PostStimulus_End"
-        elif elapsed_time >= t_col + 1.0:
+        elif elapsed_time >= t_col + self.COLLISION_HOLD_S:
             theta = init_deg
             phase = "PostStimulus"
             stim_active = 0
@@ -1870,6 +1875,11 @@ class RandomLvLoomingParadigm(ClassicLoomingParadigm):
 
     LV_CHOICES_MS = (40.0, 80.0, 120.0)
 
+    # 暗転は3秒。暗転後のランダムな待ち時間はなく、暗転が終わると同時に試行終了
+    # （DualMonitorMultimodalParadigm_LuminanceVariable と同じ）
+    COLLISION_HOLD_S = 3.0
+    POST_DELAY_RANGE_S = (0.0, 0.0)
+
     EXPERIMENT_PATTERNS = {
         "Random l/v Looming (Alternating L/R)": "Alternating",
     }
@@ -1887,7 +1897,7 @@ class RandomLvLoomingParadigm(ClassicLoomingParadigm):
         return {
             "Initial Degree (°)": {
                 "type": "float",
-                "default": 2.0,
+                "default": 4.0,
                 "min": 0.1,
                 "max": 179.0,
                 "label": "Initial Degree (°)",
