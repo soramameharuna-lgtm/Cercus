@@ -71,10 +71,12 @@ class BaseParadigm(ABC):
     def prepare_trial(self, trial_context: dict) -> str:
         pass
 
-    def _build_sync_markers(self, is_active: bool, mode: str) -> List[dict]:
+    def _build_sync_markers(self, is_active: bool, mode: str, side_marker: bool = False) -> List[dict]:
         """Generate photodiode sync marker Rect commands.
 
-        mode: "dual" for 4 markers (dual-screen), "single" for 2 markers (single-screen)
+        mode: "dual" for 4 markers (dual-screen), "single" for 2 markers (single-screen),
+              "dual_side" for 4 markers where the right pair follows is_active (timing)
+              and the left pair follows side_marker (left/right indicator).
         """
         margin = 10
         w, h = 60, 60
@@ -95,6 +97,20 @@ class BaseParadigm(ABC):
                 (half_w - margin - w / 2, -half_h + margin + h / 2),
             ]
             colors = [outer_color, inner_color, inner_color, outer_color]
+        elif mode == "dual_side":
+            # 右モニター右下（内側=点灯, 外側=点滅）: タイミング用。"single"/"dual" の右側と同じ位置
+            # 左モニター左下（内側=点灯, 外側=点滅）: 左右判別用。side_marker が True のときだけ点灯
+            side_outer = on if (side_marker and odd) else off
+            side_inner = on if side_marker else off
+            timing_outer = on if (is_active and odd) else off
+            timing_inner = on if is_active else off
+            positions = [
+                (-half_w + margin + w / 2, -half_h + margin + h / 2),
+                (-half_w + margin + w * 1.5 + margin, -half_h + margin + h / 2),
+                (half_w - margin - w * 1.5 - margin, -half_h + margin + h / 2),
+                (half_w - margin - w / 2, -half_h + margin + h / 2),
+            ]
+            colors = [side_outer, side_inner, timing_inner, timing_outer]
         elif mode == "single":
             flash_color = on if (is_active and odd) else off
             active_color = on if is_active else off
@@ -604,8 +620,14 @@ class DualMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
     def get_sync_channels(cls) -> List[str]:
         return ["Trial Active", "Phase Flip"]
 
-    def _build_stimulus_commands(self, side: str, theta: float, stim_active: bool = False) -> List[dict]:
-        """side 側のモニターに theta の円を描き、反対側は初期角のまま。side="both" は両側とも theta。"""
+    def _build_stimulus_commands(
+        self, side: str, theta: float, stim_active: bool = False, side_marker: bool = False
+    ) -> List[dict]:
+        """side 側のモニターに theta の円を描き、反対側は初期角のまま。side="both" は両側とも theta。
+
+        stim_active: 右下のタイミング用マーカー（Arduino・LabChart）
+        side_marker: 左下の左右判別用マーカー（LabChart。左の刺激のルーミング中だけ点灯）
+        """
 
         def bg(s, cx):
             return {
@@ -619,8 +641,8 @@ class DualMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
                 "fillColor": self.stim_color, "lineColor": self.stim_color, "lineWidth": 0, "edges": 256,
             }
 
-        # ガイドライン Rule 3: 同期マーカーはシングル画面用に最後に必ず追加する
-        sync = self._build_sync_markers(stim_active, "single")
+        # ガイドライン Rule 3: 同期マーカーは最後に必ず追加する
+        sync = self._build_sync_markers(stim_active, "dual_side", side_marker)
         if side == "both":
             return [bg("l", self.c_l), bg("r", self.c_r),
                     stim("l", self.c_l, theta), stim("r", self.c_r, theta), *sync]
@@ -795,7 +817,9 @@ class DualMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
                 theta = init_deg
                 stim_active = 1
 
-        cmds = self._build_stimulus_commands(side, theta, bool(stim_active))
+        # 左右判別用マーカー: 左の刺激のルーミング中だけ点灯（開始前のトリガーパルスには出さない）
+        side_marker = phase == "Looming" and side == "left"
+        cmds = self._build_stimulus_commands(side, theta, bool(stim_active), side_marker)
 
         ui_color = (
             "lime" if phase == "Looming"
@@ -1692,6 +1716,10 @@ class ClassicLoomingParadigm(BaseParadigm):
     def get_sync_channels(cls) -> List[str]:
         return ["Trial Active", "Phase Flip"]
 
+    def _sync_markers(self, side: str, stim_active: bool) -> List[dict]:
+        """同期マーカー。左右のモニター下端の4マスが stim_active に合わせて同時に点灯する。"""
+        return self._build_sync_markers(stim_active, "dual")
+
     def _build_stimulus_commands(self, side: str, theta: float, stim_active: bool = False) -> List[dict]:
         r_px_l = self._deg_to_pix(theta if side in ("left", "both") else self.init_deg)
         r_px_r = self._deg_to_pix(theta if side in ("right", "both") else self.init_deg)
@@ -1754,7 +1782,7 @@ class ClassicLoomingParadigm(BaseParadigm):
             "lineWidth": 0,
         }
 
-        sync = self._build_sync_markers(stim_active, "dual")
+        sync = self._sync_markers(side, stim_active)
         if side == "left":
             return [bg_l, stim_l, bg_r, stim_r, bezel, *sync]
         elif side == "right":
@@ -1879,6 +1907,10 @@ class RandomLvLoomingParadigm(ClassicLoomingParadigm):
     # （DualMonitorMultimodalParadigm_LuminanceVariable と同じ）
     COLLISION_HOLD_S = 3.0
     POST_DELAY_RANGE_S = (0.0, 0.0)
+
+    def _sync_markers(self, side: str, stim_active: bool) -> List[dict]:
+        """右下: タイミング用（ルーミング中に点灯）。左下: 左右判別用（左の刺激のルーミング中だけ点灯）。"""
+        return self._build_sync_markers(stim_active, "dual_side", stim_active and side == "left")
 
     EXPERIMENT_PATTERNS = {
         "Random l/v Looming (Alternating L/R)": "Alternating",
