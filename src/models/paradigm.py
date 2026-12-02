@@ -438,15 +438,18 @@ class SingleMonitorMultimodalParadigm(BaseParadigm):
         return is_done, cmds, tel
 
 class DualMonitorMultimodalParadigm_LuminanceVariable(BaseParadigm):
+    # onset_offset_ms: looming開始時刻を基準にした気流タイミング（TTCは試行生成時に l/v・初期角から算出）
+    _WIND_BASELINE   = {"name": None,                           "type": "looming_wind", "target_ttc_ms": None, "onset_offset_ms": -1000}  # 気流が視覚より先
+    _TTC_M1500       = {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind", "target_ttc_ms": -1500}
+    _TTC_M1000       = {"name": "Looming + Wind (TTC -1000ms)", "type": "looming_wind", "target_ttc_ms": -1000}
+    _TTC_M500        = {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind", "target_ttc_ms": -500}
+    _VISUAL_BASELINE = {"name": "Looming + Wind (TTC +1000ms)", "type": "looming_wind", "target_ttc_ms": 1000}  # 視覚のあとに気流
+
     EXPERIMENT_PATTERNS = {
-        "session1": [
-            # onset_offset_ms: looming開始時刻を基準にした気流タイミング（TTCは試行生成時に l/v・初期角から算出）
-            {"name": None,                           "type": "looming_wind", "target_ttc_ms": None, "onset_offset_ms": -1000},
-            {"name": "Looming + Wind (TTC -1500ms)", "type": "looming_wind", "target_ttc_ms": -1500},
-            {"name": "Looming + Wind (TTC -1000ms)", "type": "looming_wind", "target_ttc_ms": -1000},
-            {"name": "Looming + Wind (TTC -500ms)",  "type": "looming_wind", "target_ttc_ms": -500},
-            {"name": "Looming + Wind (TTC +1000ms)", "type": "looming_wind", "target_ttc_ms": 1000},
-        ],
+        "All 5 Conditions":        [_WIND_BASELINE, _TTC_M1500, _TTC_M1000, _TTC_M500, _VISUAL_BASELINE],
+        "Baselines + TTC -1500ms": [_WIND_BASELINE, _TTC_M1500, _VISUAL_BASELINE],
+        "Baselines + TTC -1000ms": [_WIND_BASELINE, _TTC_M1000, _VISUAL_BASELINE],
+        "Baselines + TTC -500ms":  [_WIND_BASELINE, _TTC_M500, _VISUAL_BASELINE],
     }
 
     # 各試行の冒頭で、初期角のまま静止させる時間（looming開始前に気流を出すため）
