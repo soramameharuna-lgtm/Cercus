@@ -1899,12 +1899,12 @@ class ClassicLoomingParadigm(BaseParadigm):
 
 
 class RandomLvLoomingParadigm(ClassicLoomingParadigm):
-    """Classic Looming と同じ描画・時間軸で、l/v を 40/80/120ms からランダムに選び、
+    """Classic Looming と同じ描画・時間軸で、l/v を 20/40/60/80ms からランダムに選び、
     左右交互（L, R, L, R, ...）に提示する。
     l/v は各サイドごとに均等になるようバランスをとってからシャッフルする。
     """
 
-    LV_CHOICES_MS = (40.0, 80.0, 120.0)
+    LV_CHOICES_MS = (20.0, 40.0, 60.0, 80.0)
 
     # 暗転は3秒。暗転後のランダムな待ち時間はなく、暗転が終わると同時に試行終了
     # （DualMonitorMultimodalParadigm_LuminanceVariable と同じ）
@@ -1946,7 +1946,7 @@ class RandomLvLoomingParadigm(ClassicLoomingParadigm):
             },
             "Number of Trials": {
                 "type": "int",
-                "default": 18,
+                "default": 16,  # 左右 × l/v 4種で均等になるよう 8 の倍数
                 "min": 1,
                 "max": 9999,
                 "label": "Number of Trials",
