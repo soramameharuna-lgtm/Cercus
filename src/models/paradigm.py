@@ -2545,6 +2545,164 @@ class MovementTraceParadigm(BaseParadigm):
 # ---------------------------------------------------------------------------
 
 
+class LuminanceStepParadigm(BaseParadigm):
+    """視細胞の応答潜時計測用: グレー背景から黒へ瞬時に切り替わる全面刺激（デュアルモニタ）。
+
+    1試行: グレー (Pre Duration) → 黒 (Black Duration) → グレー (Post Duration)
+    黒への切替は1フレームで行い、同じフレームで右下のタイミング用マーカーを点灯させる。
+    左下のマーカーは左右判別用（左モニターだけ黒にした試行で点灯）。
+    """
+
+    EXPERIMENT_PATTERNS = {
+        "Gray-to-Black Step (Both Monitors)": "both",
+        "Gray-to-Black Step (Alternating L/R)": "alternating",
+    }
+
+    def __init__(self, debug_mode: bool = False, config: dict = None):
+        self.config = config or {}
+
+        def _cfg(key):
+            return float(self.config.get(key, self._schema_default(key)))
+
+        _bg_v = _cfg("Background Color")
+        _stim_v = _cfg("Stimulus Color")
+        self.bg_color = [_bg_v, _bg_v, _bg_v]
+        self.stim_color = [_stim_v, _stim_v, _stim_v]
+        self.pre_s = _cfg("Pre Duration (s)")
+        self.black_s = _cfg("Black Duration (s)")
+        self.post_s = _cfg("Post Duration (s)")
+
+        screen_w_px = int(self.config.get("Screen Width (px)", 3840))
+        screen_h_px = int(self.config.get("Screen Height (px)", 1080))
+        if debug_mode:
+            screen_w_px //= 3
+            screen_h_px //= 2
+        self._win_w = screen_w_px
+        self._win_h = screen_h_px
+        # 左右モニターはウィンドウを2分割した各半分（ベゼル部分は画面外なので考慮不要）
+        self.half_w = screen_w_px / 2.0
+        self.c_l = -screen_w_px / 4.0
+        self.c_r = screen_w_px / 4.0
+        self._frame_counter = 0
+
+    @classmethod
+    def get_available_patterns(cls) -> List[str]:
+        return list(cls.EXPERIMENT_PATTERNS.keys())
+
+    @classmethod
+    def get_parameter_schema(cls) -> Dict[str, Dict[str, Any]]:
+        return {
+            "Background Color": {
+                "type": "float", "default": 0.0, "min": -1.0, "max": 1.0,
+                "label": "Background Color (gray)",
+            },
+            "Stimulus Color": {
+                "type": "float", "default": -1.0, "min": -1.0, "max": 1.0,
+                "label": "Stimulus Color (black)",
+            },
+            "Pre Duration (s)": {
+                "type": "float", "default": 2.0, "min": 0.0, "max": 60.0,
+                "label": "Pre Duration (s)",
+            },
+            "Black Duration (s)": {
+                "type": "float", "default": 1.0, "min": 0.01, "max": 60.0,
+                "label": "Black Duration (s)",
+            },
+            "Post Duration (s)": {
+                "type": "float", "default": 2.0, "min": 0.0, "max": 60.0,
+                "label": "Post Duration (s)",
+            },
+            "Number of Trials": {
+                "type": "int", "default": 20, "min": 1, "max": 9999,
+                "label": "Number of Trials",
+            },
+            "Execution Mode": {
+                "type": "choice", "default": "Auto", "choices": ["Auto", "Manual"],
+                "label": "Execution Mode",
+            },
+        }
+
+    @classmethod
+    def get_sync_channels(cls) -> List[str]:
+        return ["Trial Active", "Phase Flip"]
+
+    def generate_trials(self, pattern_key: str) -> List[Dict[str, Any]]:
+        mode = self.EXPERIMENT_PATTERNS[pattern_key]
+        n = int(self.config.get("Number of Trials", self._schema_default("Number of Trials")))
+        trials = []
+        for i in range(n):
+            side = "both" if mode == "both" else ("left" if i % 2 == 0 else "right")
+            trials.append({
+                "stimulus_name": f"Gray-to-Black Step ({side})",
+                "type": "luminance_step",
+                "screen_side": side,
+                "pre_s": self.pre_s,
+                "black_s": self.black_s,
+                "post_s": self.post_s,
+                "background_color": self.bg_color[0],
+                "stimulus_color": self.stim_color[0],
+            })
+        return trials
+
+    def prepare_trial(self, trial_context: dict) -> str:
+        self._frame_counter = 0
+        return ""  # 気流なし
+
+    def _build_commands(self, black_side: str, stim_active: bool, side_marker: bool) -> List[dict]:
+        """black_side: "none" / "left" / "right" / "both" """
+
+        def rect(s, cx, black):
+            c = self.stim_color if black else self.bg_color
+            return {
+                "id": f"_step_{s}", "type": "rect", "width": self.half_w, "height": self._win_h,
+                "pos": (cx, 0), "fillColor": c, "lineColor": c, "lineWidth": 0,
+            }
+
+        sync = self._build_sync_markers(stim_active, "dual_side", side_marker)
+        return [
+            rect("l", self.c_l, black_side in ("left", "both")),
+            rect("r", self.c_r, black_side in ("right", "both")),
+            *sync,
+        ]
+
+    def get_idle_frame(self, hw_telemetry: dict) -> Tuple[List[dict], dict]:
+        tel = {
+            "phase": "Idle",
+            "hw_cmd": None,
+            "ui_color": "cyan",
+            "ui_metrics": {"side": "center", **hw_telemetry},
+            "ui_twin": None,
+        }
+        return self._build_commands("none", False, False), tel
+
+    def process_frame(
+        self, elapsed_time: float, trial_context: dict, hw_telemetry: dict
+    ) -> Tuple[bool, List[dict], dict]:
+        self._frame_counter += 1
+        side = trial_context["screen_side"]
+        pre, black, post = trial_context["pre_s"], trial_context["black_s"], trial_context["post_s"]
+
+        if elapsed_time < pre:
+            phase, black_side, ui_color = "PreGray", "none", "cyan"
+        elif elapsed_time < pre + black:
+            phase, black_side, ui_color = "Black", side, "red"
+        else:
+            phase, black_side, ui_color = "PostGray", "none", "cyan"
+        is_done = elapsed_time >= pre + black + post
+
+        stim_active = phase == "Black"
+        side_marker = stim_active and side == "left"
+        cmds = self._build_commands(black_side, stim_active, side_marker)
+        tel = {
+            "phase": phase,
+            "hw_cmd": None,
+            "ui_color": ui_color,
+            "ui_metrics": {"side": side, **hw_telemetry},
+            "ui_twin": None,
+        }
+        return is_done, cmds, tel
+
+
 class BlankParadigm(BaseParadigm):
     EXPERIMENT_PATTERNS = {
         "Blank Tracking (No Stimulus)": "blank_tracking",
@@ -3514,10 +3672,11 @@ class WindParadigm(BaseParadigm):
 # ---------------------------------------------------------------------------
 
 PARADIGM_REGISTRY: Dict[str, type] = {
-    "SingleMonitorMultimodalParadigm": SingleMonitorMultimodalParadigm,
     "DualMonitorMultimodalParadigm_LuminanceVariable": DualMonitorMultimodalParadigm_LuminanceVariable,
-    "LuminanceModulationParadigm": LuminanceModulationParadigm,
     "RandomLvLooming": RandomLvLoomingParadigm,
+    "LuminanceStep": LuminanceStepParadigm,
+    "LuminanceModulationParadigm": LuminanceModulationParadigm,
+    "SingleMonitorMultimodalParadigm": SingleMonitorMultimodalParadigm,
     "Looming": LoomingParadigm,
     "ClassicLooming": ClassicLoomingParadigm,
     "OpticFlow": OpticFlowParadigm,
